@@ -184,11 +184,12 @@
     <label for="voiceChoice" style="width:100%;font-size:.9rem;color:#cbd5e1">Voice selection</label>
     <select id="voiceChoice" style="width:100%;padding:12px;border-radius:10px;font-size:16px;background:#e4e8f2;color:#152238"><option value="system">System default (recommended test)</option></select>
     <button id="audioBeepBtn">Test Sound (Beep)</button>
+    <button id="repairAudioBtn">Repair Audio</button>
     <button id="motivationBtn">Motivation: On</button>
   </div>
 
 
-  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Tap Test Voice to check audio.</div>
+  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Audio update 5 December 2026 • Tap Test Voice.</div>
 <div class="exercise-nav">
     <h3 id="exerciseListTitle">Morning exercise list</h3>
     <div class="exercise-list" id="exerciseList"></div>
@@ -513,12 +514,23 @@ function populateVoiceChoices(){
     const o=document.createElement('option');o.value=v.voiceURI;o.textContent=v.name+' ('+v.lang+')';sel.appendChild(o);
   });
   sel.value=[...sel.options].some(o=>o.value===prev)?prev:'system';
-  selectedVoiceKey=sel.value;
+  if(sel.value!=='system'||prev==='system')selectedVoiceKey=sel.value;
 }
 
+let audioSessionPrepared=false;
+function preparePlayback(recover=false){
+  try{
+    const session=navigator.audioSession;
+    if(!session)return;
+    if(recover){session.type='ambient';}
+    session.type='playback';
+    audioSessionPrepared=true;
+  }catch(e){}
+}
 let beepContext=null;
 let beepEndTimer=null;
 function testAudioBeep(){
+  preparePlayback(true);
   const AudioCtx=window.AudioContext||window.webkitAudioContext;
   if(!AudioCtx){showVoiceStatus('Sound test unavailable: Web Audio unsupported.');return;}
   try{
@@ -531,11 +543,11 @@ function testAudioBeep(){
     gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.45);
     osc.connect(gain);gain.connect(ctx.destination);
     osc.start(ctx.currentTime);osc.stop(ctx.currentTime+.46);
-    const resumed=ctx.state==='suspended'?ctx.resume():Promise.resolve();
+    const resumed=ctx.state!=='running'?ctx.resume():Promise.resolve();
     Promise.resolve(resumed).then(()=>showVoiceStatus('Beep played • audio '+ctx.state))
       .catch(e=>showVoiceStatus('Beep audio error: '+e.message));
     if(beepEndTimer)clearTimeout(beepEndTimer);
-    beepEndTimer=setTimeout(()=>{try{if(ctx.state==='running')ctx.suspend();}catch(e){}},900);
+    beepEndTimer=setTimeout(()=>{try{if(ctx.state!=='closed')ctx.close().catch(()=>{});}catch(e){}},900);
   }catch(e){showVoiceStatus('Beep error: '+e.message);}
 }
 let activeUtterance=null;
@@ -553,6 +565,7 @@ function showVoiceStatus(message){
   if(el)el.textContent=message;
 }
 function unlockSpeech(){
+  preparePlayback();
   if(!('speechSynthesis' in window))return;
   try{if(speechSynthesis.paused)speechSynthesis.resume();}catch(e){}
 }
@@ -584,6 +597,7 @@ function speak(text, opts={}){
   if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
     showVoiceStatus('Voice playback is unavailable in this browser.');return;
   }
+  if(!audioSessionPrepared)preparePlayback();
   const synth=speechSynthesis,token=++speechToken;
   clearTimeout(speechRetryTimer);clearTimeout(voiceStatusTimer);clearTimeout(voiceQueueTimer);
   const candidates=voiceCandidates();
@@ -599,10 +613,11 @@ function speak(text, opts={}){
     if(v){u.voice=v;u.lang=v.lang;}
     u.rate=1;u.pitch=1;u.volume=1;
     let started=false,finished=false;
+    let startedAt=0;
     const expectedMs=Math.min(12000,Math.max(650,text.length*38));
     const fallback=(why)=>{
       if(token!==speechToken||finished)return;
-      finished=true;silentVoiceKeys.add(key);
+      finished=true;clearTimeout(voiceStatusTimer);silentVoiceKeys.add(key);
       showVoiceStatus((v?.name||'System voice')+' '+why+' • trying another voice');
       if(synth.speaking||synth.pending){
         try{synth.cancel();}catch(e){}
@@ -610,13 +625,15 @@ function speak(text, opts={}){
       }else voiceQueueTimer=setTimeout(tryCandidate,80);
     };
     u.onstart=()=>{
-      if(token!==speechToken)return;
-      started=true;voiceStartedAt=Date.now();
+      if(token!==speechToken||finished)return;
+      started=true;startedAt=Date.now();
+      clearTimeout(voiceStatusTimer);
+      voiceStatusTimer=setTimeout(()=>fallback('stalled before completion'),Math.max(8000,text.length*110+5000));
       showVoiceStatus('Speaking • '+(v?.name||'System voice')+' (attempt '+attempt+')');
     };
     u.onend=()=>{
       if(token!==speechToken||finished)return;
-      const duration=Date.now()-voiceStartedAt;
+      const duration=Date.now()-startedAt;
       if(!started||duration<Math.min(550,expectedMs*.5)){fallback('finished unusually quickly');return;}
       finished=true;workingVoiceKey=key==='system'?null:key;
       activeUtterance=null;
@@ -625,11 +642,11 @@ function speak(text, opts={}){
     };
     u.onerror=e=>fallback('error '+(e.error||'unknown'));
     try{
-      synth.speak(u);
       showVoiceStatus('Requesting voice • '+(v?.name||'System voice'));
       voiceStatusTimer=setTimeout(()=>{
         if(token===speechToken&&!started&&!finished)fallback('did not start');
       },3000);
+      synth.speak(u);
     }catch(e){fallback('request failed');}
   }
   // Only cancel if something is actually queued. Give WebKit time to settle.
@@ -640,9 +657,11 @@ function speak(text, opts={}){
   }else tryCandidate();
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'){
-    resetVoiceEngine();
-    showVoiceStatus('Voice engine refreshed after returning to the app.');
+  if(document.visibilityState==='visible' && 'speechSynthesis' in window){
+    preparePlayback(true);
+    if(!activeUtterance && (speechSynthesis.speaking||speechSynthesis.pending))resetVoiceEngine();
+    silentVoiceKeys.clear();
+    showVoiceStatus('Audio session refreshed.');
   }
 });
 function totalDuration(){ return timeline.reduce((a,b)=>a+b.sec,0); }
@@ -878,8 +897,27 @@ els.voice.addEventListener('click',()=>{
 });
 document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;workingVoiceKey=null;silentVoiceKeys.clear();try{localStorage.setItem('s1-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
 document.getElementById('audioBeepBtn').addEventListener('click',testAudioBeep);
-document.getElementById('simpleVoiceBtn').addEventListener('click',()=>{voiceOn=true;els.voice.textContent='Voice: On';resetVoiceEngine();silentVoiceKeys.clear();workingVoiceKey=null;setTimeout(()=>speak('Hello. This is a basic iPhone speech test.'),250);});
-document.getElementById('testVoiceBtn').addEventListener('click',()=>{voiceOn=true;els.voice.textContent='Voice: On';resetVoiceEngine();silentVoiceKeys.clear();workingVoiceKey=null;setTimeout(()=>speak('Voice test. You are doing great. Keep it up!'),250);});
+document.getElementById('repairAudioBtn').addEventListener('click',()=>{
+  resetVoiceEngine();silentVoiceKeys.clear();workingVoiceKey=null;
+  try{
+    if(navigator.audioSession){
+      navigator.audioSession.type='ambient';
+      setTimeout(()=>{preparePlayback();showVoiceStatus('Audio session reset. Tap Test Voice.');},0);
+    }else showVoiceStatus('Speech queue reset. Tap Test Voice.');
+  }catch(e){showVoiceStatus('Audio reset unavailable. Tap Test Voice.');}
+});
+function runVoiceTest(basic=false){
+  voiceOn=true;els.voice.textContent='Voice: On';
+  silentVoiceKeys.clear();workingVoiceKey=null;
+  preparePlayback(true);
+  const saved=selectedVoiceKey;
+  if(basic)selectedVoiceKey='system';
+  unlockSpeech();
+  speak(basic?'Hello. This is a basic iPhone speech test.':'Voice test. You are doing great. Keep it up!');
+  selectedVoiceKey=saved;
+}
+document.getElementById('simpleVoiceBtn').addEventListener('click',()=>runVoiceTest(true));
+document.getElementById('testVoiceBtn').addEventListener('click',()=>runVoiceTest(false));
 els.morningBtn.addEventListener('click',()=>selectRoutine('morning'));
 els.eveningBtn.addEventListener('click',()=>selectRoutine('evening'));
 
