@@ -173,7 +173,8 @@
 
   <div class="controls">
     <button class="primary" id="startPauseBtn">Start</button>
-    <button id="previousBtn">Previous</button>
+    <button id="previousBtn">Previous Exercise</button>
+    <button id="nextExerciseBtn">Next Exercise</button>
     <button id="back10Btn">Back 10s</button>
     <button id="forward10Btn">Forward 10s</button>
     <button id="skipBtn">Skip</button>
@@ -788,6 +789,18 @@ function startPause(){
 }
 
 
+function nextExercise(){
+  for(let i=index+1;i<timeline.length;i++){
+    if(timeline[i].kind==='exercise'){
+      sessionElapsed=elapsedBeforeTimelineIndex(i);
+      loadStep(i,true);
+      updateProgress();
+      renderExerciseList();
+      return;
+    }
+  }
+}
+
 function previousExercise(){
   // Find the previous exercise in the timeline.
   let target=index-1;
@@ -884,6 +897,7 @@ els.motivation.addEventListener('click',()=>{
 });
 
 els.previous.addEventListener('click',previousExercise);
+document.getElementById('nextExerciseBtn').addEventListener('click',nextExercise);
 els.back10.addEventListener('click',()=>seekWithinStep(-10));
 els.forward10.addEventListener('click',()=>seekWithinStep(10));
 els.startPause.addEventListener('click',startPause);
