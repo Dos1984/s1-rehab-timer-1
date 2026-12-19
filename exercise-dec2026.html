@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>S1 Radiculopathy Rehab Timer · Audio repair 2026-12-19</title>
+<title>S1 Radiculopathy Rehab Timer · Recorded audio update 2026-12-19</title>
 <style>
   :root{
     --bg:#0f172a;
@@ -182,6 +182,8 @@
     <button id="voiceBtn">Voice: On</button>
     <button id="testVoiceBtn">Test Voice</button>
     <button id="simpleVoiceBtn">Test Basic iPhone Speech</button>
+    <label for="audioMode" style="width:100%;font-size:.9rem;color:#cbd5e1">Voice source</label>
+    <select id="audioMode" style="width:100%;padding:12px;border-radius:10px;font-size:16px;background:#e4e8f2;color:#152238"><option value="recorded" selected>Recorded voice (recommended for iPhone)</option><option value="device">Device voice (uses iPhone speech)</option></select>
     <label for="voiceChoice" style="width:100%;font-size:.9rem;color:#cbd5e1">Voice selection</label>
     <select id="voiceChoice" style="width:100%;padding:12px;border-radius:10px;font-size:16px;background:#e4e8f2;color:#152238"><option value="system">System default (recommended test)</option></select>
     <button id="audioBeepBtn">Test Sound (Beep)</button>
@@ -190,7 +192,8 @@
   </div>
 
 
-  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Audio repair 19 December 2026 • Tap Test Voice.</div>
+  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Recorded audio update • 19 December 2026 • Tap Test Voice.</div>
+<audio id="recordedPlayer" controls preload="auto" hidden style="width:100%;margin-bottom:12px"></audio>
 <div class="exercise-nav">
     <h3 id="exerciseListTitle">Morning exercise list</h3>
     <div class="exercise-list" id="exerciseList"></div>
@@ -203,6 +206,16 @@
 </div>
 </div>
 
+<script src="rehab-recordings-1.js?v=20261219b"></script>
+<script src="rehab-recordings-2.js?v=20261219b"></script>
+<script src="rehab-recordings-3.js?v=20261219b"></script>
+<script src="rehab-recordings-4.js?v=20261219b"></script>
+<script src="rehab-recordings-5.js?v=20261219b"></script>
+<script src="rehab-recordings-6.js?v=20261219b"></script>
+<script src="rehab-recordings-7.js?v=20261219b"></script>
+<script src="rehab-recordings-8.js?v=20261219b"></script>
+<script src="rehab-recordings-9.js?v=20261219b"></script>
+<script src="rehab-recordings-10.js?v=20261219b"></script>
 <script>
 const REST = 15;
 
@@ -518,6 +531,68 @@ function populateVoiceChoices(){
   if(sel.value!=='system'||prev==='system')selectedVoiceKey=sel.value;
 }
 
+// Recorded clips are independent of the operating system's speech engine.
+let audioMode='recorded';
+try{audioMode=localStorage.getItem('s1-audio-source-v2')==='device'?'device':'recorded';}catch(e){}
+const recordedPlayer=document.getElementById('recordedPlayer');
+let recordedActive=false;
+let recordedToken=0;
+function setAudioMode(mode){
+  audioMode=mode==='device'?'device':'recorded';
+  const select=document.getElementById('audioMode');
+  select.value=audioMode;
+  try{localStorage.setItem('s1-audio-source-v2',audioMode);}catch(e){}
+}
+function stopRecorded(){
+  ++recordedToken;
+  recordedActive=false;
+  recordedPlayer.onplaying=null;
+  recordedPlayer.onended=null;
+  recordedPlayer.onerror=null;
+  try{recordedPlayer.pause();recordedPlayer.currentTime=0;}catch(e){}
+  recordedPlayer.hidden=true;
+}
+function playRecorded(text,opts={}){
+  const clips=window.REHAB_RECORDINGS||{};
+  const clip=clips[text];
+  if(!clip)return false;
+  // Reuse a single audio element after an explicit user tap.
+  if((opts.lowPriority&&recordedActive)||(currentSpeechIsTest&&!opts.test))return true;
+  resetVoiceEngine();
+  preparePlayback();
+  const token=++recordedToken;
+  const isBeep=text==='__beep__';
+  const isTest=!!opts.test;
+  recordedActive=true;currentSpeechIsTest=isTest;
+  recordedPlayer.hidden=true;
+  const valid=()=>token===recordedToken;
+  const error=reason=>{
+    if(!valid())return;
+    currentSpeechIsTest=false;recordedActive=false;
+    recordedPlayer.hidden=false;
+    showVoiceStatus('Recorded audio could not start'+(reason?' ('+reason+')':'')+'. Tap Play on the audio control below.');
+  };
+  recordedPlayer.onplaying=()=>{
+    if(!valid())return;
+    recordedActive=true;
+    showVoiceStatus(isBeep?'Playing recorded beep…':'Playing recorded voice…');
+  };
+  recordedPlayer.onended=()=>{
+    if(!valid())return;
+    recordedActive=false;currentSpeechIsTest=false;
+    showVoiceStatus(isBeep?'Beep finished • did you hear it?':'Recorded voice completed'+(isTest?' • did you hear it?':''));
+  };
+  recordedPlayer.onerror=()=>error('media error');
+  try{
+    recordedPlayer.muted=false;recordedPlayer.volume=1;
+    recordedPlayer.src='data:audio/mpeg;base64,'+clip;
+    showVoiceStatus(isBeep?'Starting recorded beep…':'Starting recorded voice…');
+    // Call play() while Start, Test Voice or Repair Audio is still a user gesture.
+    const result=recordedPlayer.play();
+    if(result&&typeof result.catch==='function')result.catch(e=>error(e.name||'playback blocked'));
+  }catch(e){error(e.name||'playback blocked');}
+  return true;
+}
 let beepContext=null;
 let beepTestToken=0;
 function preparePlayback(recover=false){
@@ -530,6 +605,7 @@ function preparePlayback(recover=false){
   }catch(e){}
 }
 function testAudioBeep(){
+  if(playRecorded('__beep__',{test:true}))return;
   resetVoiceEngine();
   preparePlayback();
   const test=++beepTestToken;
@@ -604,16 +680,24 @@ function clearVoiceTimers(){
   voiceStatusTimer=null;voiceQueueTimer=null;
 }
 function resetVoiceEngine(){
+  stopRecorded();
   ++speechToken;++beepTestToken;
   clearVoiceTimers();
   activeUtterance=null;currentSpeechIsTest=false;
-  try{if('speechSynthesis' in window){speechSynthesis.cancel();speechSynthesis.resume();}}catch(e){}
+  try{if('speechSynthesis' in window&&(speechSynthesis.speaking||speechSynthesis.pending||speechSynthesis.paused)){speechSynthesis.cancel();speechSynthesis.resume();}}catch(e){}
 }
 function speak(text,opts={}){
   if(!voiceOn)return;
-  if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
-    showVoiceStatus('Voice playback is unavailable in this browser.');return;
+  if((opts.lowPriority&&(recordedActive||activeUtterance||voiceQueueTimer))||(currentSpeechIsTest&&!opts.test))return;
+  if(!opts.basic&&audioMode==='recorded'){
+    if(playRecorded(text,opts))return;
+    // A missing recording should not prevent a new device-voice prompt.
   }
+  if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
+    if(!opts.basic&&playRecorded(text,opts))return;
+    showVoiceStatus('Device voice unavailable. Use Recorded voice or Repair Audio.');return;
+  }
+  if(recordedActive)stopRecorded();
   // Do not let an automatic encouragement interrupt a cue or a voice test.
   if((opts.lowPriority&&(activeUtterance||voiceQueueTimer))||(currentSpeechIsTest&&!opts.test))return;
   const synth=speechSynthesis;
@@ -631,7 +715,11 @@ function speak(text,opts={}){
     if(token!==speechToken)return;
     clearVoiceTimers();
     activeUtterance=null;currentSpeechIsTest=false;workingVoiceKey=null;
-    showVoiceStatus('Voice did not play'+(lastError?' ('+lastError+')':'')+'. Tap Repair Audio, then Test Voice. If still silent, try Test Sound.');
+    if(!opts.basic&&playRecorded(text,opts)){
+      setAudioMode('recorded');
+      return;
+    }
+    showVoiceStatus('Device voice did not play'+(lastError?' ('+lastError+')':'')+'. Tap Repair Audio to use the recorded voice.');
   }
   function tryCandidate(){
     voiceQueueTimer=null;
@@ -755,7 +843,7 @@ function updateProgress(){
 
 function tick(){
   if(!running) return;
-  if(voiceOn && 'speechSynthesis' in window && speechSynthesis.paused){try{speechSynthesis.resume();}catch(e){}}
+  if(voiceOn && audioMode==='device' && 'speechSynthesis' in window && speechSynthesis.paused){try{speechSynthesis.resume();}catch(e){}}
   remaining--;
   sessionElapsed++;
   const item=timeline[index];
@@ -810,7 +898,7 @@ function startPause(){
   if(!running){
     if(sessionElapsed>=totalDuration()) restart(false);
     running=true;
-    unlockSpeech();
+    if(audioMode==='device')unlockSpeech();
     els.startPause.textContent='Pause';
     const item=timeline[index];
     speak(item.kind==='rest' ? 'Rest.' : `Begin ${item.name}.`);
@@ -941,21 +1029,26 @@ els.restart.addEventListener('click',()=>restart(true));
 els.voice.addEventListener('click',()=>{
   voiceOn=!voiceOn;
   els.voice.textContent=`Voice: ${voiceOn?'On':'Off'}`;
-  if(voiceOn){ unlockSpeech(); speak('Voice prompts on.'); }
-  else if('speechSynthesis' in window){ resetVoiceEngine(); }
+  if(voiceOn){ if(audioMode==='device')unlockSpeech(); speak('Voice prompts on.'); }
+  else { resetVoiceEngine(); }
 });
-document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;resetVoiceEngine();workingVoiceKey=null;try{localStorage.setItem('s1-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
+document.getElementById('audioMode').addEventListener('change',e=>{
+  resetVoiceEngine();setAudioMode(e.target.value);
+  showVoiceStatus(audioMode==='recorded'?'Recorded voice selected • tap Test Voice.':'Device voice selected • tap Test Voice.');
+});
+document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;resetVoiceEngine();workingVoiceKey=null;setAudioMode('device');try{localStorage.setItem('s1-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Device voice selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
 document.getElementById('audioBeepBtn').addEventListener('click',testAudioBeep);
 document.getElementById('repairAudioBtn').addEventListener('click',()=>{
   resetVoiceEngine();workingVoiceKey=null;
   voiceOn=true;els.voice.textContent='Voice: On';
-  unlockSpeech(true);
+  setAudioMode('recorded');
+  preparePlayback(true);
   speak('Audio reset. Voice test. You are doing great.',{test:true});
 });
 function runVoiceTest(basic=false){
   voiceOn=true;els.voice.textContent='Voice: On';
   workingVoiceKey=null;
-  unlockSpeech();
+  if(basic||audioMode==='device')unlockSpeech();
   speak(basic?'Hello. This is a basic iPhone speech test.':'Voice test. You are doing great. Keep it up!',{test:true,basic});
 }
 document.getElementById('simpleVoiceBtn').addEventListener('click',()=>runVoiceTest(true));
@@ -963,6 +1056,7 @@ document.getElementById('testVoiceBtn').addEventListener('click',()=>runVoiceTes
 els.morningBtn.addEventListener('click',()=>selectRoutine('morning'));
 els.eveningBtn.addEventListener('click',()=>selectRoutine('evening'));
 
+setAudioMode(audioMode);
 populateVoiceChoices();
 buildTimeline();
 loadStep(0,false);
