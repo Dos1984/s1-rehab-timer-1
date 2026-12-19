@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>S1 Radiculopathy Rehab Timer · Audio update 2026-11-06</title>
+<title>S1 Radiculopathy Rehab Timer · Audio repair 2026-12-19</title>
 <style>
   :root{
     --bg:#0f172a;
@@ -190,7 +190,7 @@
   </div>
 
 
-  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Audio update 5 December 2026 • Tap Test Voice.</div>
+  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Audio repair 19 December 2026 • Tap Test Voice.</div>
 <div class="exercise-nav">
     <h3 id="exerciseListTitle">Morning exercise list</h3>
     <div class="exercise-list" id="exerciseList"></div>
@@ -385,7 +385,7 @@ function maybeSpeakMotivation(){
   if(remaining<=10 || (remaining<=62 && remaining>=57) || (remaining<=32 && remaining>=27)) return;
 
   if(remaining<=nextMotivationAt){
-    speak(motivationPhrases[Math.floor(Math.random()*motivationPhrases.length)]);
+    speak(motivationPhrases[Math.floor(Math.random()*motivationPhrases.length)],{lowPriority:true});
 
     // Next encouragement in another 10-15 seconds.
     const gap=10 + Math.floor(Math.random()*6);
@@ -518,153 +518,188 @@ function populateVoiceChoices(){
   if(sel.value!=='system'||prev==='system')selectedVoiceKey=sel.value;
 }
 
-let audioSessionPrepared=false;
+let beepContext=null;
+let beepTestToken=0;
 function preparePlayback(recover=false){
   try{
     const session=navigator.audioSession;
-    if(!session)return;
-    if(recover){session.type='ambient';}
-    session.type='playback';
-    audioSessionPrepared=true;
+    if(session){
+      if(recover){try{session.type='auto';}catch(e){}}
+      if(session.type!=='playback')session.type='playback';
+    }
   }catch(e){}
 }
-let beepContext=null;
-let beepEndTimer=null;
 function testAudioBeep(){
-  preparePlayback(true);
+  resetVoiceEngine();
+  preparePlayback();
+  const test=++beepTestToken;
   const AudioCtx=window.AudioContext||window.webkitAudioContext;
   if(!AudioCtx){showVoiceStatus('Sound test unavailable: Web Audio unsupported.');return;}
   try{
     if(!beepContext||beepContext.state==='closed')beepContext=new AudioCtx();
     const ctx=beepContext;
-    // Start the oscillator directly in the button's user gesture.
+    // Create and start within this tap, including on iOS Safari.
     const osc=ctx.createOscillator(),gain=ctx.createGain();
+    const now=ctx.currentTime;
     osc.type='sine';osc.frequency.value=660;
-    gain.gain.setValueAtTime(.16,ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.45);
+    gain.gain.setValueAtTime(.18,now);
+    gain.gain.exponentialRampToValueAtTime(.001,now+.45);
     osc.connect(gain);gain.connect(ctx.destination);
-    osc.start(ctx.currentTime);osc.stop(ctx.currentTime+.46);
+    osc.onended=()=>{try{osc.disconnect();gain.disconnect();if(test===beepTestToken&&ctx.state==='running')ctx.suspend().catch(()=>{});}catch(e){}};
+    osc.start(now);osc.stop(now+.46);
+    showVoiceStatus('Testing sound…');
+    let settled=false;
     const resumed=ctx.state!=='running'?ctx.resume():Promise.resolve();
-    Promise.resolve(resumed).then(()=>showVoiceStatus('Beep played • audio '+ctx.state))
-      .catch(e=>showVoiceStatus('Beep audio error: '+e.message));
-    if(beepEndTimer)clearTimeout(beepEndTimer);
-    beepEndTimer=setTimeout(()=>{try{if(ctx.state!=='closed')ctx.close().catch(()=>{});}catch(e){}},900);
+    Promise.resolve(resumed).then(()=>{
+      settled=true;
+      if(test!==beepTestToken)return;
+      showVoiceStatus(ctx.state==='running'?'Beep sent • did you hear it?':'Sound is '+ctx.state+' • tap Test Sound again.');
+    }).catch(e=>{settled=true;if(test===beepTestToken)showVoiceStatus('Beep error: '+(e.message||'audio blocked'));});
+    setTimeout(()=>{if(!settled&&test===beepTestToken&&ctx.state!=='running')showVoiceStatus('Sound is '+ctx.state+' • tap Test Sound again.');},1800);
   }catch(e){showVoiceStatus('Beep error: '+e.message);}
 }
 let activeUtterance=null;
 let speechToken=0;
-let speechRetryTimer=null;
 let voiceStatusTimer=null;
 let voiceQueueTimer=null;
-let voiceStartedAt=0;
-let speechFallbackAttempt=0;
-let voiceTestActive=false;
-const silentVoiceKeys=new Set();
 let workingVoiceKey=null;
+let currentSpeechIsTest=false;
 function showVoiceStatus(message){
   const el=document.getElementById('voiceStatus');
   if(el)el.textContent=message;
 }
-function unlockSpeech(){
-  preparePlayback();
+function unlockSpeech(recover=false){
+  preparePlayback(recover);
   if(!('speechSynthesis' in window))return;
-  try{if(speechSynthesis.paused)speechSynthesis.resume();}catch(e){}
+  try{speechSynthesis.resume();}catch(e){}
 }
-function voiceCandidates(){
-  const voices=speechSynthesis.getVoices();
-  const preferred=selectedVoiceKey!=='system'?voices.find(v=>v.voiceURI===selectedVoiceKey):null;
-  const english=voices.filter(v=>/^en[-_]/i.test(v.lang));
-  const rank=v=>{
-    const n=v.name.toLowerCase();
-    return (n.includes('moira')?100:0)+(n.includes('compact')?25:0)-(n.includes('enhanced')?15:0);
-  };
-  english.sort((a,b)=>rank(b)-rank(a));
+function voiceCandidates(basic=false){
+  if(basic)return [null];
+  let voices=[];
+  try{voices=speechSynthesis.getVoices();}catch(e){}
+  const selected=selectedVoiceKey!=='system'?voices.find(v=>v.voiceURI===selectedVoiceKey):null;
+  const working=workingVoiceKey&&workingVoiceKey!=='system'?voices.find(v=>v.voiceURI===workingVoiceKey):null;
+  const english=voices.filter(v=>/^en(?:[-_]|$)/i.test(v.lang||''));
   const options=[];
-  const add=v=>{const key=v?.voiceURI||'system';if(!options.some(x=>(x?.voiceURI||'system')===key)&&!silentVoiceKeys.has(key))options.push(v);};
-  if(workingVoiceKey){add(voices.find(v=>v.voiceURI===workingVoiceKey));}
-  if(preferred)add(preferred);
+  const add=v=>{
+    const key=v?.voiceURI||'system';
+    if(!options.some(x=>(x?.voiceURI||'system')===key))options.push(v||null);
+  };
+  if(workingVoiceKey==='system')add(null);
+  if(working)add(working);
+  if(selected)add(selected);
   add(null);
+  if(preferredVoice){
+    const preferred=voices.find(v=>v.voiceURI===preferredVoice.voiceURI);
+    if(preferred&&/^en(?:[-_]|$)/i.test(preferred.lang||''))add(preferred);
+  }
+  english.filter(v=>v.localService).forEach(add);
   english.forEach(add);
-  return options;
+  // A transient failure must never exclude a voice from future prompts.
+  // Limit retries so stale announcements do not continue indefinitely.
+  return options.slice(0,3);
+}
+function clearVoiceTimers(){
+  clearTimeout(voiceStatusTimer);clearTimeout(voiceQueueTimer);
+  voiceStatusTimer=null;voiceQueueTimer=null;
 }
 function resetVoiceEngine(){
-  ++speechToken;
-  clearTimeout(speechRetryTimer);clearTimeout(voiceStatusTimer);clearTimeout(voiceQueueTimer);
-  activeUtterance=null;
-  try{if('speechSynthesis' in window)speechSynthesis.cancel();}catch(e){}
+  ++speechToken;++beepTestToken;
+  clearVoiceTimers();
+  activeUtterance=null;currentSpeechIsTest=false;
+  try{if('speechSynthesis' in window){speechSynthesis.cancel();speechSynthesis.resume();}}catch(e){}
 }
-function speak(text, opts={}){
+function speak(text,opts={}){
   if(!voiceOn)return;
   if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
     showVoiceStatus('Voice playback is unavailable in this browser.');return;
   }
-  if(!audioSessionPrepared)preparePlayback();
-  const synth=speechSynthesis,token=++speechToken;
-  clearTimeout(speechRetryTimer);clearTimeout(voiceStatusTimer);clearTimeout(voiceQueueTimer);
-  const candidates=voiceCandidates();
+  // Do not let an automatic encouragement interrupt a cue or a voice test.
+  if((opts.lowPriority&&(activeUtterance||voiceQueueTimer))||(currentSpeechIsTest&&!opts.test))return;
+  const synth=speechSynthesis;
+  const hadPrevious=!!activeUtterance||!!voiceQueueTimer||synth.speaking||synth.pending;
+  const token=++speechToken;
+  ++beepTestToken;
+  clearVoiceTimers();
+  activeUtterance=null;
+  currentSpeechIsTest=!!opts.test;
+  unlockSpeech();
+  const candidates=voiceCandidates(!!opts.basic);
   let attempt=0;
-  function tryCandidate(){
+  let lastError='';
+  function failAll(){
     if(token!==speechToken)return;
-    if(attempt>=candidates.length){
-      showVoiceStatus('No voice produced a reliable completion. Safari speech output may be blocked.');
-      return;
-    }
-    const v=candidates[attempt++],key=v?.voiceURI||'system';
-    const u=new SpeechSynthesisUtterance(text);activeUtterance=u;
+    clearVoiceTimers();
+    activeUtterance=null;currentSpeechIsTest=false;workingVoiceKey=null;
+    showVoiceStatus('Voice did not play'+(lastError?' ('+lastError+')':'')+'. Tap Repair Audio, then Test Voice. If still silent, try Test Sound.');
+  }
+  function tryCandidate(){
+    voiceQueueTimer=null;
+    if(token!==speechToken||!voiceOn)return;
+    if(attempt>=candidates.length){failAll();return;}
+    const v=candidates[attempt++],key=v?.voiceURI||'system',name=v?.name||'System voice';
+    let u;
+    try{u=new SpeechSynthesisUtterance(text);}catch(e){lastError='speech unavailable';failAll();return;}
+    activeUtterance=u; // Keep a strong reference until completion (Safari).
     if(v){u.voice=v;u.lang=v.lang;}
     u.rate=1;u.pitch=1;u.volume=1;
-    let started=false,finished=false;
-    let startedAt=0;
-    const expectedMs=Math.min(12000,Math.max(650,text.length*38));
-    const fallback=(why)=>{
-      if(token!==speechToken||finished)return;
-      finished=true;clearTimeout(voiceStatusTimer);silentVoiceKeys.add(key);
-      showVoiceStatus((v?.name||'System voice')+' '+why+' • trying another voice');
-      if(synth.speaking||synth.pending){
-        try{synth.cancel();}catch(e){}
-        voiceQueueTimer=setTimeout(tryCandidate,250);
-      }else voiceQueueTimer=setTimeout(tryCandidate,80);
-    };
-    u.onstart=()=>{
-      if(token!==speechToken||finished)return;
+    let finished=false,started=false,startedAt=0;
+    function valid(){return token===speechToken&&!finished;}
+    function fallback(why){
+      if(!valid())return;
+      finished=true;lastError=why;
+      clearVoiceTimers();activeUtterance=null;
+      if(workingVoiceKey===key)workingVoiceKey=null;
+      try{synth.cancel();synth.resume();}catch(e){}
+      if(attempt>=candidates.length){failAll();return;}
+      showVoiceStatus(name+' '+why+' • trying another voice');
+      voiceQueueTimer=setTimeout(tryCandidate,180);
+    }
+    function markStarted(){
+      if(!valid()||started)return;
       started=true;startedAt=Date.now();
       clearTimeout(voiceStatusTimer);
-      voiceStatusTimer=setTimeout(()=>fallback('stalled before completion'),Math.max(8000,text.length*110+5000));
-      showVoiceStatus('Speaking • '+(v?.name||'System voice')+' (attempt '+attempt+')');
+      voiceStatusTimer=setTimeout(()=>fallback('stalled'),Math.max(9000,text.length*120+5000));
+      showVoiceStatus('Speaking • '+name);
+    }
+    u.onstart=markStarted;
+    u.onboundary=markStarted;
+    u.onend=e=>{
+      if(!valid())return;
+      const elapsed=Math.max(started?Date.now()-startedAt:0,Number(e?.elapsedTime||0)*1000);
+      // Some iPhone voices omit onstart; accept a normal-duration end.
+      if(elapsed<Math.min(350,Math.max(120,text.length*12))){fallback('ended before speech');return;}
+      finished=true;workingVoiceKey=key;
+      activeUtterance=null;currentSpeechIsTest=false;clearVoiceTimers();
+      showVoiceStatus('Voice completed • '+name+(opts.test?' • did you hear it?':''));
     };
-    u.onend=()=>{
-      if(token!==speechToken||finished)return;
-      const duration=Date.now()-startedAt;
-      if(!started||duration<Math.min(550,expectedMs*.5)){fallback('finished unusually quickly');return;}
-      finished=true;workingVoiceKey=key==='system'?null:key;
-      activeUtterance=null;
-      clearTimeout(voiceStatusTimer);
-      showVoiceStatus('Voice completed • '+(v?.name||'System voice'));
-    };
-    u.onerror=e=>fallback('error '+(e.error||'unknown'));
+    u.onerror=e=>fallback(e.error||'speech error');
     try{
-      showVoiceStatus('Requesting voice • '+(v?.name||'System voice'));
-      voiceStatusTimer=setTimeout(()=>{
-        if(token===speechToken&&!started&&!finished)fallback('did not start');
-      },3000);
+      // The first attempt runs synchronously inside a user tap whenever possible.
+      showVoiceStatus('Requesting voice • '+name);
+      voiceStatusTimer=setTimeout(()=>fallback('did not start'),3500);
       synth.speak(u);
+      if(synth.paused)synth.resume();
     }catch(e){fallback('request failed');}
   }
-  // Only cancel if something is actually queued. Give WebKit time to settle.
-  if(synth.speaking||synth.pending){
-    try{synth.cancel();}catch(e){}
-    showVoiceStatus('Clearing previous speech…');
-    voiceQueueTimer=setTimeout(tryCandidate,250);
+  if(hadPrevious){
+    try{synth.cancel();synth.resume();}catch(e){}
+    // Direct test taps must retain the browser's user activation.
+    if(opts.test)tryCandidate();
+    else voiceQueueTimer=setTimeout(tryCandidate,140);
   }else tryCandidate();
 }
-document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible' && 'speechSynthesis' in window){
-    preparePlayback(true);
-    if(!activeUtterance && (speechSynthesis.speaking||speechSynthesis.pending))resetVoiceEngine();
-    silentVoiceKeys.clear();
-    showVoiceStatus('Audio session refreshed.');
+function refreshAudioAfterReturn(){
+  // Returning from another app can leave WebKit's speech queue stuck.
+  // Clear a stale request; the next tap or cue gets a fresh voice list.
+  if(document.visibilityState==='visible'){
+    resetVoiceEngine();workingVoiceKey=null;
+    preparePlayback();
+    showVoiceStatus('Audio ready • tap Test Voice if needed.');
   }
-});
+}
+document.addEventListener('visibilitychange',refreshAudioAfterReturn);
+window.addEventListener('pageshow',e=>{if(e.persisted)refreshAudioAfterReturn();});
 function totalDuration(){ return timeline.reduce((a,b)=>a+b.sec,0); }
 
 function loadStep(i, announce=false){
@@ -720,7 +755,7 @@ function updateProgress(){
 
 function tick(){
   if(!running) return;
-  if(voiceOn && 'speechSynthesis' in window && speechSynthesis.paused) speechSynthesis.resume();
+  if(voiceOn && 'speechSynthesis' in window && speechSynthesis.paused){try{speechSynthesis.resume();}catch(e){}}
   remaining--;
   sessionElapsed++;
   const item=timeline[index];
@@ -909,26 +944,19 @@ els.voice.addEventListener('click',()=>{
   if(voiceOn){ unlockSpeech(); speak('Voice prompts on.'); }
   else if('speechSynthesis' in window){ resetVoiceEngine(); }
 });
-document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;workingVoiceKey=null;silentVoiceKeys.clear();try{localStorage.setItem('s1-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
+document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;resetVoiceEngine();workingVoiceKey=null;try{localStorage.setItem('s1-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
 document.getElementById('audioBeepBtn').addEventListener('click',testAudioBeep);
 document.getElementById('repairAudioBtn').addEventListener('click',()=>{
-  resetVoiceEngine();silentVoiceKeys.clear();workingVoiceKey=null;
-  try{
-    if(navigator.audioSession){
-      navigator.audioSession.type='ambient';
-      setTimeout(()=>{preparePlayback();showVoiceStatus('Audio session reset. Tap Test Voice.');},0);
-    }else showVoiceStatus('Speech queue reset. Tap Test Voice.');
-  }catch(e){showVoiceStatus('Audio reset unavailable. Tap Test Voice.');}
+  resetVoiceEngine();workingVoiceKey=null;
+  voiceOn=true;els.voice.textContent='Voice: On';
+  unlockSpeech(true);
+  speak('Audio reset. Voice test. You are doing great.',{test:true});
 });
 function runVoiceTest(basic=false){
   voiceOn=true;els.voice.textContent='Voice: On';
-  silentVoiceKeys.clear();workingVoiceKey=null;
-  preparePlayback(true);
-  const saved=selectedVoiceKey;
-  if(basic)selectedVoiceKey='system';
+  workingVoiceKey=null;
   unlockSpeech();
-  speak(basic?'Hello. This is a basic iPhone speech test.':'Voice test. You are doing great. Keep it up!');
-  selectedVoiceKey=saved;
+  speak(basic?'Hello. This is a basic iPhone speech test.':'Voice test. You are doing great. Keep it up!',{test:true,basic});
 }
 document.getElementById('simpleVoiceBtn').addEventListener('click',()=>runVoiceTest(true));
 document.getElementById('testVoiceBtn').addEventListener('click',()=>runVoiceTest(false));
